@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Anonymous Chat</title>
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.5.2/dist/sockjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 600px;
+            margin: 50px auto;
+            text-align: center;
+        }
+        #chat {
+            margin-top: 20px;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            padding: 10px;
+            height: 300px;
+            overflow-y: auto;
+            text-align: left;
+        }
+        #messageInput {
+            width: 80%;
+            padding: 8px;
+            margin-top: 10px;
+        }
+        button {
+            padding: 8px 12px;
+        }
+    </style>
+</head>
+<body>
+    <h2>🔹 Anonymous Chat</h2>
+    <p id="status">Connecting...</p>
+
+    <div id="chat"></div>
+
+    <div id="inputArea" style="display: none;">
+        <input type="text" id="messageInput" placeholder="Type a message..." />
+        <button onclick="sendMessage()">Send</button>
+    </div>
+
+    <script>
+        let stompClient = null;
+        let chatId = null;
+        let userId = null;
+
+        // --- Step 1: get a random user ID ---
+        async function getUserId() {
+            const res = await fetch("/api/anon");
+            return res.text();
+        }
+
+        // --- Step 2: try to find a match ---
+        async function findMatch(id) {
+            const res = await fetch("/api/" + id);
+            const data = await res.json();
+            return data;
+        }
+
+        // --- Step 3: repeatedly poll for match ---
+        async function waitForMatch() {
+            document.getElementById("status").textContent = "🔍 Waiting for a partner...";
+            while (true) {
+                const result = await findMatch(userId);
+                if (result.status === "matched" || result.chatId) {
+                    chatId = result.chatId;
+                    document.getElementById("status").textContent = "💬 Matched! Start chatting!";
+                    connect();
+                    break;
+                }
+                await new Promise(r => setTimeout(r, 2000));
+            }
+        }
+
+        // --- Step 4: connect WebSocket ---
+        function connect() {
+            const socket = new SockJS("/chat");
+            stompClient = Stomp.over(socket);
+
+            stompClient.connect({}, function (frame) {
+                console.log("Connected:", frame);
+
+                stompClient.subscribe("/topic/messages/" + chatId, function (message) {
+                    const msg = JSON.parse(message.body);
+                    showMessage(msg.from, msg.content);
+                });
+
+                document.getElementById("inputArea").style.display = "block";
+            });
+        }
+
+        // Verify if the user is allowed to send a message in a chat
+        async function verifyMessageSender(userId, chatId) {
+            try {
+                // Call the /verify endpoint with query parameters
+                const response = await fetch(`/api/verify?userId=${encodeURIComponent(userId)}&chatId=${encodeURIComponent(chatId)}`, {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json"
+                    }
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`Server error: ${response.status}`);
+                }
+                
+                // Parse JSON { "isValid": true/false }
+                const data = await response.json();
+                return data.isValid; // true if user is allowed, false otherwise
+                
+            } catch (error) {
+                console.error("Error verifying message sender:", error);
+                return false; // fallback to false if anything goes wrong
+            }
+        }
+        
+        // --- Step 5: send a message ---
+        async function sendMessage() {
+            const content = document.getElementById("messageInput").value.trim();
+            if (!content || !chatId || !userId) return;
+            
+            const message = {
+                from: userId.substring(0, 5),
+                content: content,
+                chatId: chatId
+            };
+
+            const isValid = await verifyMessageSender(userId, chatId);
+            if (!isValid) {
+                alert("❌ You are not allowed to send messages in this chat.");
+                return;
+            }
+
+            stompClient.send("/app/chat", {}, JSON.stringify(message));
+            document.getElementById("messageInput").value = "";
+        }
+
+
+        // --- Step 6: show message in chat box ---
+        function showMessage(from, content) {
+            const chatDiv = document.getElementById("chat");
+            const p = document.createElement("p");
+            p.innerHTML = `<b>${from}:</b> ${content}`;
+            chatDiv.appendChild(p);
+            chatDiv.scrollTop = chatDiv.scrollHeight;
+        }
+
+        // --- Step 7: graceful cleanup on exit ---
+        window.onbeforeunload = async function () {
+            if (userId) {
+                await fetch("/api/" + userId, { method: "DELETE" });
+            }
+        };
+
+        // --- Initialize everything ---
+        (async function init() {
+            userId = await getUserId();
+            document.getElementById("status").textContent = "👋 Your ID: " + userId.substring(0, 5);
+            await waitForMatch();
+        })();
+    </script>
+</body>
+</html>
